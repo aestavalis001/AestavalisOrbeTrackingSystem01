@@ -18,6 +18,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: orbe-station-telegram-test
+  cancel-in-progress: false
+
 jobs:
   monitor:
     runs-on: ubuntu-latest
@@ -54,17 +58,16 @@ jobs:
           python - <<'PY'
           import json
           import os
+          import subprocess
           import urllib.request
           import urllib.error
           from pathlib import Path
           from datetime import datetime, timezone
-          from zoneinfo import ZoneInfo
           from types import SimpleNamespace
           import facebook
 
           PAGE = "https://www.facebook.com/OrbeStation"
           state_file = Path("../state/page-plugin-telegram-test.json")
-          singapore = ZoneInfo("Asia/Singapore")
 
           token = os.environ.get("TELEGRAM_BOT_TOKEN")
           chat_id = os.environ.get("TELEGRAM_CHAT_ID")
@@ -75,6 +78,7 @@ jobs:
           def telegram_request(method, payload):
               url = f"https://api.telegram.org/bot{token}/{method}"
               data = json.dumps(payload).encode("utf-8")
+
               request = urllib.request.Request(
                   url,
                   data=data,
@@ -137,6 +141,36 @@ jobs:
                       "disable_web_page_preview": True
                   })
 
+          def save_state(seen_ids):
+              state_file.parent.mkdir(parents=True, exist_ok=True)
+
+              state_file.write_text(json.dumps({
+                  "seen_ids": seen_ids[:100]
+              }, indent=2) + "\n")
+
+              subprocess.run(
+                  ["git", "add", "state/page-plugin-telegram-test.json"],
+                  check=True
+              )
+
+              result = subprocess.run(
+                  ["git", "diff", "--cached", "--quiet"]
+              )
+
+              if result.returncode == 0:
+                  print("No baseline changes to save.")
+                  return
+
+              subprocess.run(
+                  ["git", "commit", "-m",
+                   "Update Facebook Telegram test baseline"],
+                  check=True
+              )
+
+              subprocess.run(["git", "push"], check=True)
+
+              print("Baseline saved to GitHub.")
+
           print("Checking Orbe Station anonymously...")
           print("No Facebook account, cookies, or credentials are being used.")
 
@@ -156,7 +190,7 @@ jobs:
           if not current_ids:
               raise SystemExit("No valid post IDs returned. State unchanged.")
 
-          # Separate image-delivery test. Does not modify tracking state.
+          # Image test: sends images but never changes tracking state.
           if os.environ.get("TEST_IMAGES", "").lower() == "true":
               latest = posts[0]
               images = list(latest.image_urls or [])[:10]
@@ -168,9 +202,7 @@ jobs:
               print(f"Images found: {len(images)}")
 
               if not images:
-                  raise SystemExit(
-                      "No images found in the latest Facebook post."
-                  )
+                  raise SystemExit("No images found in the latest Facebook post.")
 
               test_post = SimpleNamespace(
                   id=latest.id,
@@ -188,13 +220,9 @@ jobs:
               print("Tracking baseline was not changed.")
               raise SystemExit(0)
 
-          state_file.parent.mkdir(parents=True, exist_ok=True)
-
+          # First run: create a baseline without sending old posts.
           if not state_file.exists():
-              state_file.write_text(json.dumps({
-                  "seen_ids": current_ids[:100]
-              }, indent=2) + "\n")
-
+              save_state(current_ids)
               print("")
               print("INITIAL TELEGRAM MONITOR BASELINE CREATED")
               print(f"Saved {len(current_ids)} existing Facebook post IDs.")
@@ -233,36 +261,24 @@ jobs:
           print(f"New posts detected: {len(new_posts)}")
 
           for post in new_posts:
+              post_id = str(post.id)
+
               print("")
-              print(f"Sending post: {post.id}")
+              print(f"Sending post: {post_id}")
+
+              # Save the ID only after Telegram confirms delivery.
               send_post(post)
-              print(f"Telegram notification sent for {post.id}")
 
-          updated_ids = list(dict.fromkeys(
-              current_ids + [
-                  str(post.id) for post in new_posts
-              ] + seen_ids
-          ))[:100]
+              print(f"Telegram notification sent for {post_id}")
 
-          state_file.write_text(json.dumps({
-              "seen_ids": updated_ids
-          }, indent=2) + "\n")
+              seen_ids.insert(0, post_id)
+              seen_ids = list(dict.fromkeys(seen_ids))[:100]
+              seen_set.add(post_id)
+
+              save_state(seen_ids)
 
           print("")
           print("Baseline updated successfully.")
-          print(f"Remembering {len(updated_ids)} post IDs.")
+          print(f"Remembering {len(seen_ids)} post IDs.")
           print("Telegram notification processing completed.")
           PY
-
-      - name: Save Telegram monitor baseline
-        if: ${{ inputs.test_images != true }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/page-plugin-telegram-test.json
-          if git diff --cached --quiet; then
-            echo "No baseline changes to save."
-          else
-            git commit -m "Update Facebook Telegram test baseline"
-            git push
-          fi
