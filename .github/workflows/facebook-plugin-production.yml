@@ -1,0 +1,278 @@
+
+name: OrbeStation Telegram Monitor - Page Plugin
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: orbestation-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure Git identity
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Download Facebook Page Plugin project
+        run: |
+          git clone --depth 1 https://github.com/GoSlowPoke168/facebook-post-notifier.git facebook-plugin-production
+
+      - name: Install Playwright
+        working-directory: facebook-plugin-production
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "playwright>=1.47"
+          python -m playwright install --with-deps chromium
+
+      - name: Check Facebook and send Telegram notifications
+        working-directory: facebook-plugin-production
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import urllib.request
+          import urllib.error
+          from pathlib import Path
+          from types import SimpleNamespace
+          import facebook
+
+          PAGE = "https://www.facebook.com/OrbeStation"
+          state_file = Path("../state/page-plugin-production.json")
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN")
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+
+          if not token or not chat_id:
+              raise SystemExit("Telegram GitHub secrets are missing.")
+
+          def telegram_request(method, payload):
+              url = f"https://api.telegram.org/bot{token}/{method}"
+              data = json.dumps(payload).encode("utf-8")
+
+              request = urllib.request.Request(
+                  url,
+                  data=data,
+                  headers={"Content-Type": "application/json"}
+              )
+
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      result = json.loads(response.read())
+              except urllib.error.HTTPError as error:
+                  details = error.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(
+                      f"Telegram {method} failed: {details}"
+                  )
+
+              if not result.get("ok"):
+                  raise RuntimeError(
+                      f"Telegram {method} failed: {result.get('description')}"
+                  )
+
+              return result["result"]
+
+          def send_post(post):
+              text = (post.text or "").strip()
+              images = list(post.image_urls or [])[:10]
+              page_link = getattr(post, "url", None) or PAGE
+
+              if not text:
+                  text = "New Orbe Station Facebook post."
+
+              if images:
+                  caption = text[:850] + f"\n\n{page_link}"
+
+                  if len(images) == 1:
+                      telegram_request("sendPhoto", {
+                          "chat_id": chat_id,
+                          "photo": images[0],
+                          "caption": caption
+                      })
+
+                  else:
+                      media = []
+
+                      for index, image_url in enumerate(images):
+                          item = {
+                              "type": "photo",
+                              "media": image_url
+                          }
+
+                          if index == 0:
+                              item["caption"] = caption
+
+                          media.append(item)
+
+                      telegram_request("sendMediaGroup", {
+                          "chat_id": chat_id,
+                          "media": media
+                      })
+
+              else:
+                  telegram_request("sendMessage", {
+                      "chat_id": chat_id,
+                      "text": text[:3500] + f"\n\n{page_link}",
+                      "disable_web_page_preview": True
+                  })
+
+          def save_state(seen_ids):
+              state_file.parent.mkdir(parents=True, exist_ok=True)
+
+              state_file.write_text(
+                  json.dumps({
+                      "seen_ids": seen_ids[:100]
+                  }, indent=2) + "\n",
+                  encoding="utf-8"
+              )
+
+              subprocess.run(
+                  ["git", "-C", "..", "add",
+                   "state/page-plugin-production.json"],
+                  check=True
+              )
+
+              result = subprocess.run(
+                  ["git", "-C", "..", "diff", "--cached", "--quiet"]
+              )
+
+              if result.returncode == 0:
+                  print("No baseline changes to save.")
+                  return
+
+              if result.returncode != 1:
+                  raise RuntimeError("Could not check staged Git changes.")
+
+              subprocess.run(
+                  ["git", "-C", "..", "commit", "-m",
+                   "Update OrbeStation production monitor state"],
+                  check=True
+              )
+
+              subprocess.run(
+                  ["git", "-C", "..", "push"],
+                  check=True
+              )
+
+              print("Production baseline saved to GitHub.")
+
+          print("Checking Orbe Station anonymously...")
+          print("No Facebook account, cookies, or credentials are being used.")
+          print("")
+
+          posts = facebook.fetch_posts(PAGE)
+
+          if not posts:
+              raise SystemExit(
+                  "No Facebook posts returned. Production state unchanged."
+              )
+
+          posts = sorted(
+              posts,
+              key=lambda post: post.posted_at,
+              reverse=True
+          )
+
+          current_ids = [
+              str(post.id) for post in posts if post.id
+          ]
+
+          if not current_ids:
+              raise SystemExit(
+                  "No valid Facebook post IDs returned. State unchanged."
+              )
+
+          print(f"Facebook posts retrieved: {len(posts)}")
+          print(f"Latest post ID: {posts[0].id}")
+          print("")
+
+          # First production run:
+          # Send only the latest post, then establish the baseline.
+          if not state_file.exists():
+              latest = posts[0]
+
+              print("FIRST PRODUCTION RUN")
+              print("=====================")
+              print("No production baseline exists yet.")
+              print("Sending the latest Facebook post to Telegram.")
+              print(f"Post ID: {latest.id}")
+
+              send_post(latest)
+
+              print("Initial Telegram notification sent successfully.")
+
+              save_state([str(latest.id)])
+
+              print("Initial production baseline created.")
+              print("Older posts will not be sent.")
+              raise SystemExit(0)
+
+          # Load existing production tracking history.
+          state = json.loads(state_file.read_text(encoding="utf-8"))
+
+          seen_ids = [
+              str(item) for item in state.get("seen_ids", [])
+          ]
+
+          seen_set = set(seen_ids)
+
+          # Find posts that have not previously been delivered.
+          new_posts = [
+              post for post in posts
+              if post.id and str(post.id) not in seen_set
+          ]
+
+          # Send older newly discovered posts first.
+          new_posts = sorted(
+              new_posts,
+              key=lambda post: post.posted_at
+          )
+
+          print("POST COMPARISON")
+          print("================")
+          print(f"New posts detected: {len(new_posts)}")
+          print("")
+
+          if not new_posts:
+              print("No new Facebook posts detected.")
+          else:
+              for post in new_posts:
+                  post_id = str(post.id)
+
+                  print(f"Sending post: {post_id}")
+
+                  # Record only after Telegram confirms delivery.
+                  send_post(post)
+
+                  print(f"Telegram notification sent for {post_id}")
+
+                  seen_ids.insert(0, post_id)
+                  seen_ids = list(dict.fromkeys(seen_ids))[:100]
+                  seen_set.add(post_id)
+
+                  save_state(seen_ids)
+                  print("")
+
+          print("Production monitoring completed.")
+          print(f"Remembering {len(seen_ids)} post IDs.")
+          PY
