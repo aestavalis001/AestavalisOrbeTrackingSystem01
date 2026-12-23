@@ -1,3 +1,4 @@
+
 name: OrbeStation Telegram Monitor
 
 on:
@@ -53,7 +54,6 @@ jobs:
           with open("feed.jsonl", "r", encoding="utf-8") as f:
               for line in f:
                   line = line.strip()
-
                   if line:
                       try:
                           records.append(json.loads(line))
@@ -68,7 +68,6 @@ jobs:
 
               if record.get("posts"):
                   candidate_posts = record["posts"]
-
                   if isinstance(candidate_posts, list):
                       posts.extend(candidate_posts)
 
@@ -88,20 +87,26 @@ jobs:
 
           for post in posts:
               post_id = str(post.get("id", "")).strip()
-
               if post_id:
                   unique[post_id] = post
 
           posts = list(unique.values())
 
           posts.sort(
-              key=lambda post: post.get("created_at", ""),
+              key=lambda post: str(post.get("created_at", "")),
               reverse=True
           )
 
           latest = posts[0]
 
           latest_id = str(latest["id"])
+          latest_created = str(latest.get("created_at", "")).strip()
+
+          if not latest_created:
+              raise RuntimeError(
+                  "Latest Facebook post has no creation date. "
+                  "Refusing to change monitoring state."
+              )
 
           if isinstance(latest.get("message"), dict):
               latest_text = latest["message"].get("text", "")
@@ -110,7 +115,6 @@ jobs:
 
           latest_text = latest_text.strip()
           latest_url = latest.get("url", "")
-          latest_created = latest.get("created_at", "")
 
           print("Latest post ID:", latest_id)
           print("Latest post date:", latest_created)
@@ -121,15 +125,20 @@ jobs:
 
           with open("latest.env", "w", encoding="utf-8") as f:
               f.write(f"LATEST_ID={latest_id}\n")
-              f.write(f"LATEST_URL={latest_url}\n")
               f.write(f"LATEST_CREATED={latest_created}\n")
+
+          with open("latest_url.txt", "w", encoding="utf-8") as f:
+              f.write(str(latest_url))
 
           with open("latest_text.txt", "w", encoding="utf-8") as f:
               f.write(latest_text)
+
           PY
 
           source latest.env
+
           LATEST_TEXT="$(cat latest_text.txt)"
+          LATEST_URL="$(cat latest_url.txt)"
 
           mkdir -p state
 
@@ -139,17 +148,37 @@ jobs:
             echo "No Telegram alert will be sent on this first run."
 
             echo "$LATEST_ID" > state/last_post_id.txt
+            echo "$LATEST_CREATED" > state/last_post_created.txt
 
           else
             LAST_ID="$(cat state/last_post_id.txt)"
 
+            # The last confirmed good monitoring state was 18 December 2026.
+            # This fallback protects against the previously observed rollback.
+            if [ -f state/last_post_created.txt ]; then
+              LAST_CREATED="$(cat state/last_post_created.txt)"
+            else
+              LAST_CREATED="2026-12-18"
+            fi
+
             echo "Previously recorded post ID: $LAST_ID"
-            echo "Current latest post ID:       $LATEST_ID"
+            echo "Previously recorded post date: $LAST_CREATED"
+            echo "Current latest post ID: $LATEST_ID"
+            echo "Current latest post date: $LATEST_CREATED"
             echo ""
 
-            if [ "$LATEST_ID" = "$LAST_ID" ]; then
+            if [[ "$LATEST_CREATED" < "$LAST_CREATED" || "$LATEST_CREATED" == "$LAST_CREATED" ]]; then
+              echo "WARNING: Retrieved post is not newer than saved state."
+              echo "Ignoring this result."
+              echo "No Telegram alert will be sent."
+              echo "Monitoring state will NOT be overwritten."
+
+            elif [ "$LATEST_ID" = "$LAST_ID" ]; then
+              echo "Same post ID detected."
               echo "No new post."
               echo "Nothing to send."
+
+              echo "$LATEST_CREATED" > state/last_post_created.txt
 
             else
               echo "NEW ORBE STATION POST DETECTED!"
@@ -170,15 +199,17 @@ jobs:
                 --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
                 --data-urlencode "text=${MESSAGE}"
 
+              echo ""
               echo "Telegram alert sent."
 
               echo "$LATEST_ID" > state/last_post_id.txt
+              echo "$LATEST_CREATED" > state/last_post_created.txt
             fi
           fi
 
-          git add state/last_post_id.txt
+          git add state/last_post_id.txt state/last_post_created.txt
 
-          if ! git diff --cached --quiet -- state/last_post_id.txt; then
+          if ! git diff --cached --quiet -- state/last_post_id.txt state/last_post_created.txt; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
