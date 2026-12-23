@@ -9,6 +9,11 @@ on:
         required: true
         type: boolean
         default: false
+      test_images:
+        description: "Send the latest Facebook post images to Telegram"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,6 +49,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SIMULATE_NEW_POST: ${{ inputs.simulate_new_post }}
+          TEST_IMAGES: ${{ inputs.test_images }}
         run: |
           python - <<'PY'
           import json
@@ -69,7 +75,6 @@ jobs:
           def telegram_request(method, payload):
               url = f"https://api.telegram.org/bot{token}/{method}"
               data = json.dumps(payload).encode("utf-8")
-
               request = urllib.request.Request(
                   url,
                   data=data,
@@ -81,9 +86,7 @@ jobs:
                       result = json.loads(response.read())
               except urllib.error.HTTPError as error:
                   details = error.read().decode("utf-8", errors="replace")
-                  raise RuntimeError(
-                      f"Telegram {method} failed: {details}"
-                  )
+                  raise RuntimeError(f"Telegram {method} failed: {details}")
 
               if not result.get("ok"):
                   raise RuntimeError(
@@ -95,7 +98,6 @@ jobs:
           def send_post(post):
               text = (post.text or "").strip()
               images = list(post.image_urls or [])[:10]
-
               page_link = getattr(post, "url", None) or PAGE
 
               if not text:
@@ -128,13 +130,10 @@ jobs:
                           "chat_id": chat_id,
                           "media": media
                       })
-
               else:
-                  message = text[:3500] + f"\n\n{page_link}"
-
                   telegram_request("sendMessage", {
                       "chat_id": chat_id,
-                      "text": message,
+                      "text": text[:3500] + f"\n\n{page_link}",
                       "disable_web_page_preview": True
                   })
 
@@ -157,9 +156,40 @@ jobs:
           if not current_ids:
               raise SystemExit("No valid post IDs returned. State unchanged.")
 
+          # Separate image-delivery test. Does not modify tracking state.
+          if os.environ.get("TEST_IMAGES", "").lower() == "true":
+              latest = posts[0]
+              images = list(latest.image_urls or [])[:10]
+
+              print("")
+              print("IMAGE DELIVERY TEST")
+              print("===================")
+              print(f"Latest Facebook post ID: {latest.id}")
+              print(f"Images found: {len(images)}")
+
+              if not images:
+                  raise SystemExit(
+                      "No images found in the latest Facebook post."
+                  )
+
+              test_post = SimpleNamespace(
+                  id=latest.id,
+                  posted_at=latest.posted_at,
+                  text="IMAGE DELIVERY TEST\n\n"
+                       + ((latest.text or "").strip()
+                          or "Latest Orbe Station Facebook post."),
+                  image_urls=images,
+                  url=PAGE
+              )
+
+              send_post(test_post)
+
+              print("Image delivery test sent successfully.")
+              print("Tracking baseline was not changed.")
+              raise SystemExit(0)
+
           state_file.parent.mkdir(parents=True, exist_ok=True)
 
-          # First run: establish a clean baseline without sending old posts.
           if not state_file.exists():
               state_file.write_text(json.dumps({
                   "seen_ids": current_ids[:100]
@@ -177,7 +207,6 @@ jobs:
           ]
           seen_set = set(seen_ids)
 
-          # Optional end-to-end simulation.
           if os.environ.get("SIMULATE_NEW_POST", "").lower() == "true":
               fake_post = SimpleNamespace(
                   id="SIMULATED-TELEGRAM-POST-001",
@@ -191,10 +220,7 @@ jobs:
               print("")
               print("SIMULATION ENABLED: Added one fake post.")
 
-          posts = sorted(
-              posts,
-              key=lambda p: p.posted_at
-          )
+          posts = sorted(posts, key=lambda p: p.posted_at)
 
           new_posts = [
               post for post in posts
@@ -206,13 +232,10 @@ jobs:
           print("================")
           print(f"New posts detected: {len(new_posts)}")
 
-          # Send oldest first. Save state only after all sends succeed.
           for post in new_posts:
               print("")
               print(f"Sending post: {post.id}")
-
               send_post(post)
-
               print(f"Telegram notification sent for {post.id}")
 
           updated_ids = list(dict.fromkeys(
@@ -232,6 +255,7 @@ jobs:
           PY
 
       - name: Save Telegram monitor baseline
+        if: ${{ inputs.test_images != true }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
