@@ -3,6 +3,12 @@ name: Facebook Page Plugin Stateful Test
 
 on:
   workflow_dispatch:
+    inputs:
+      simulate_new_post:
+        description: "Simulate a new Facebook post"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -34,12 +40,16 @@ jobs:
 
       - name: Check Facebook and compare saved posts
         working-directory: facebook-plugin-test
+        env:
+          SIMULATE_NEW_POST: ${{ inputs.simulate_new_post }}
         run: |
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
           from datetime import datetime, timezone
           from zoneinfo import ZoneInfo
+          from types import SimpleNamespace
           import facebook
 
           page = "https://www.facebook.com/OrbeStation"
@@ -56,70 +66,70 @@ jobs:
 
           posts = sorted(posts, key=lambda p: p.posted_at, reverse=True)
 
-          current_ids = [str(p.id) for p in posts if p.id]
-
-          if not current_ids:
-              raise SystemExit("No valid post IDs returned. Saved state has not been changed.")
-
           state_file.parent.mkdir(parents=True, exist_ok=True)
 
           if not state_file.exists():
-              state = {"seen_ids": current_ids[-100:]}
-              state_file.write_text(json.dumps(state, indent=2) + "\n")
+              raise SystemExit("Baseline file is missing. Please stop and report this.")
+
+          state = json.loads(state_file.read_text())
+          seen_ids = [str(x) for x in state.get("seen_ids", [])]
+          seen_set = set(seen_ids)
+
+          if os.environ.get("SIMULATE_NEW_POST", "").lower() == "true":
+              fake_id = "SIMULATED-ORBE-POST-001"
+
+              posts.append(SimpleNamespace(
+                  id=fake_id,
+                  posted_at=int(datetime.now(timezone.utc).timestamp()),
+                  text="This is a simulated new Orbe Station post.",
+                  image_urls=[]
+              ))
 
               print("")
-              print("INITIAL BASELINE CREATED")
-              print(f"Saved {len(current_ids)} existing post IDs.")
-              print("No posts will be reported as new on this first run.")
+              print("SIMULATION ENABLED: Added a fake post for testing.")
 
-          else:
-              state = json.loads(state_file.read_text())
-              seen_ids = set(str(x) for x in state.get("seen_ids", []))
+          current_ids = [str(p.id) for p in posts if p.id]
 
-              new_posts = [
-                  post for post in posts
-                  if str(post.id) not in seen_ids
-              ]
-
-              print("")
-              print("POST COMPARISON")
-              print("================")
-
-              if new_posts:
-                  print(f"New posts detected: {len(new_posts)}")
-
-                  for post in new_posts:
-                      if post.posted_at:
-                          posted = datetime.fromtimestamp(
-                              post.posted_at, timezone.utc
-                          ).astimezone(singapore)
-                          date_text = posted.strftime("%Y-%m-%d %I:%M:%S %p SGT")
-                      else:
-                          date_text = "Unknown date"
-
-                      print("")
-                      print(f"NEW POST: {post.id}")
-                      print(f"Date: {date_text}")
-                      print(f"Text: {post.text[:200]!r}")
-                      print(f"Images: {len(post.image_urls)}")
-              else:
-                  print("No new posts detected.")
-
-              updated_ids = list(dict.fromkeys(
-                  current_ids + list(seen_ids)
-              ))[:100]
-
-              state_file.write_text(json.dumps(
-                  {"seen_ids": updated_ids}, indent=2
-              ) + "\n")
-
-              print("")
-              print("Saved baseline updated successfully.")
-              print(f"Remembering {len(updated_ids)} post IDs.")
+          new_posts = [
+              post for post in posts
+              if str(post.id) not in seen_set
+          ]
 
           print("")
-          print("This is a read-only detection test.")
-          print("No Telegram or Discord messages were sent.")
+          print("POST COMPARISON")
+          print("================")
+
+          if new_posts:
+              print(f"New posts detected: {len(new_posts)}")
+
+              for post in new_posts:
+                  if post.posted_at:
+                      posted = datetime.fromtimestamp(
+                          post.posted_at, timezone.utc
+                      ).astimezone(singapore)
+                      date_text = posted.strftime("%Y-%m-%d %I:%M:%S %p SGT")
+                  else:
+                      date_text = "Unknown date"
+
+                  print("")
+                  print(f"NEW POST: {post.id}")
+                  print(f"Date: {date_text}")
+                  print(f"Text: {post.text[:200]!r}")
+                  print(f"Images: {len(post.image_urls)}")
+          else:
+              print("No new posts detected.")
+
+          updated_ids = list(dict.fromkeys(current_ids + seen_ids))[:100]
+
+          state_file.write_text(json.dumps(
+              {"seen_ids": updated_ids}, indent=2
+          ) + "\n")
+
+          print("")
+          print("Saved baseline updated successfully.")
+          print(f"Remembering {len(updated_ids)} post IDs.")
+          print("")
+          print("Read-only test: no Telegram or Discord messages were sent.")
           PY
 
       - name: Save test baseline to repository
