@@ -148,26 +148,34 @@ jobs:
                   "seen_ids": seen_ids[:100]
               }, indent=2) + "\n")
 
+              # Git commands must run from the repository root.
               subprocess.run(
-                  ["git", "add", "state/page-plugin-telegram-test.json"],
+                  ["git", "-C", "..", "add",
+                   "state/page-plugin-telegram-test.json"],
                   check=True
               )
 
               result = subprocess.run(
-                  ["git", "diff", "--cached", "--quiet"]
+                  ["git", "-C", "..", "diff", "--cached", "--quiet"]
               )
 
               if result.returncode == 0:
                   print("No baseline changes to save.")
                   return
 
+              if result.returncode != 1:
+                  raise RuntimeError("Could not check staged Git changes.")
+
               subprocess.run(
-                  ["git", "commit", "-m",
+                  ["git", "-C", "..", "commit", "-m",
                    "Update Facebook Telegram test baseline"],
                   check=True
               )
 
-              subprocess.run(["git", "push"], check=True)
+              subprocess.run(
+                  ["git", "-C", "..", "push"],
+                  check=True
+              )
 
               print("Baseline saved to GitHub.")
 
@@ -235,10 +243,21 @@ jobs:
           ]
           seen_set = set(seen_ids)
 
-          # New simulation ID for the improved delivery test.
+          # Record 002 because Telegram already confirmed its delivery
+          # during the previous run, although Git saving then failed.
+          delivered_id = "SIMULATED-TELEGRAM-POST-002"
+
+          if delivered_id not in seen_set:
+              seen_ids.insert(0, delivered_id)
+              seen_ids = list(dict.fromkeys(seen_ids))[:100]
+              seen_set.add(delivered_id)
+              save_state(seen_ids)
+              print("Recorded previously delivered simulation 002.")
+
+          # Next simulation uses a fresh ID.
           if os.environ.get("SIMULATE_NEW_POST", "").lower() == "true":
               fake_post = SimpleNamespace(
-                  id="SIMULATED-TELEGRAM-POST-002",
+                  id="SIMULATED-TELEGRAM-POST-003",
                   posted_at=int(datetime.now(timezone.utc).timestamp()),
                   text="TEST: Simulated new Orbe Station post. "
                        "This is not a real Facebook post.",
@@ -283,4 +302,3 @@ jobs:
           print(f"Remembering {len(seen_ids)} post IDs.")
           print("Telegram notification processing completed.")
           PY
-
