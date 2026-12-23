@@ -1,0 +1,244 @@
+
+name: Orbe Station Facebook to Telegram Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      simulate_new_post:
+        description: "Simulate a new post and send a test notification"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Download Facebook test project
+        run: |
+          git clone --depth 1 https://github.com/GoSlowPoke168/facebook-post-notifier.git facebook-plugin-test
+
+      - name: Install Playwright
+        working-directory: facebook-plugin-test
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "playwright>=1.47"
+          python -m playwright install --with-deps chromium
+
+      - name: Check Facebook and send Telegram notifications
+        working-directory: facebook-plugin-test
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SIMULATE_NEW_POST: ${{ inputs.simulate_new_post }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+          import urllib.error
+          from pathlib import Path
+          from datetime import datetime, timezone
+          from zoneinfo import ZoneInfo
+          from types import SimpleNamespace
+          import facebook
+
+          PAGE = "https://www.facebook.com/OrbeStation"
+          state_file = Path("../state/page-plugin-telegram-test.json")
+          singapore = ZoneInfo("Asia/Singapore")
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN")
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+
+          if not token or not chat_id:
+              raise SystemExit("Telegram GitHub secrets are missing.")
+
+          def telegram_request(method, payload):
+              url = f"https://api.telegram.org/bot{token}/{method}"
+              data = json.dumps(payload).encode("utf-8")
+
+              request = urllib.request.Request(
+                  url,
+                  data=data,
+                  headers={"Content-Type": "application/json"}
+              )
+
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      result = json.loads(response.read())
+              except urllib.error.HTTPError as error:
+                  details = error.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(
+                      f"Telegram {method} failed: {details}"
+                  )
+
+              if not result.get("ok"):
+                  raise RuntimeError(
+                      f"Telegram {method} failed: {result.get('description')}"
+                  )
+
+              return result["result"]
+
+          def send_post(post):
+              text = (post.text or "").strip()
+              images = list(post.image_urls or [])[:10]
+
+              page_link = getattr(post, "url", None) or PAGE
+
+              if not text:
+                  text = "New Orbe Station Facebook post."
+
+              if images:
+                  caption = text[:850] + f"\n\n{page_link}"
+
+                  if len(images) == 1:
+                      telegram_request("sendPhoto", {
+                          "chat_id": chat_id,
+                          "photo": images[0],
+                          "caption": caption
+                      })
+                  else:
+                      media = []
+
+                      for index, image_url in enumerate(images):
+                          item = {
+                              "type": "photo",
+                              "media": image_url
+                          }
+
+                          if index == 0:
+                              item["caption"] = caption
+
+                          media.append(item)
+
+                      telegram_request("sendMediaGroup", {
+                          "chat_id": chat_id,
+                          "media": media
+                      })
+
+              else:
+                  message = text[:3500] + f"\n\n{page_link}"
+
+                  telegram_request("sendMessage", {
+                      "chat_id": chat_id,
+                      "text": message,
+                      "disable_web_page_preview": True
+                  })
+
+          print("Checking Orbe Station anonymously...")
+          print("No Facebook account, cookies, or credentials are being used.")
+
+          posts = facebook.fetch_posts(PAGE)
+
+          if not posts:
+              raise SystemExit("No Facebook posts returned. State unchanged.")
+
+          posts = sorted(
+              posts,
+              key=lambda p: p.posted_at,
+              reverse=True
+          )
+
+          current_ids = [str(p.id) for p in posts if p.id]
+
+          if not current_ids:
+              raise SystemExit("No valid post IDs returned. State unchanged.")
+
+          state_file.parent.mkdir(parents=True, exist_ok=True)
+
+          # First run: establish a clean baseline without sending old posts.
+          if not state_file.exists():
+              state_file.write_text(json.dumps({
+                  "seen_ids": current_ids[:100]
+              }, indent=2) + "\n")
+
+              print("")
+              print("INITIAL TELEGRAM MONITOR BASELINE CREATED")
+              print(f"Saved {len(current_ids)} existing Facebook post IDs.")
+              print("No Telegram notifications were sent.")
+              raise SystemExit(0)
+
+          state = json.loads(state_file.read_text())
+          seen_ids = [
+              str(item) for item in state.get("seen_ids", [])
+          ]
+          seen_set = set(seen_ids)
+
+          # Optional end-to-end simulation.
+          if os.environ.get("SIMULATE_NEW_POST", "").lower() == "true":
+              fake_post = SimpleNamespace(
+                  id="SIMULATED-TELEGRAM-POST-001",
+                  posted_at=int(datetime.now(timezone.utc).timestamp()),
+                  text="TEST: Simulated new Orbe Station post. "
+                       "This is not a real Facebook post.",
+                  image_urls=[],
+                  url=PAGE
+              )
+              posts.append(fake_post)
+              print("")
+              print("SIMULATION ENABLED: Added one fake post.")
+
+          posts = sorted(
+              posts,
+              key=lambda p: p.posted_at
+          )
+
+          new_posts = [
+              post for post in posts
+              if str(post.id) not in seen_set
+          ]
+
+          print("")
+          print("POST COMPARISON")
+          print("================")
+          print(f"New posts detected: {len(new_posts)}")
+
+          # Send oldest first. Save state only after all sends succeed.
+          for post in new_posts:
+              print("")
+              print(f"Sending post: {post.id}")
+
+              send_post(post)
+
+              print(f"Telegram notification sent for {post.id}")
+
+          updated_ids = list(dict.fromkeys(
+              current_ids + [
+                  str(post.id) for post in new_posts
+              ] + seen_ids
+          ))[:100]
+
+          state_file.write_text(json.dumps({
+              "seen_ids": updated_ids
+          }, indent=2) + "\n")
+
+          print("")
+          print("Baseline updated successfully.")
+          print(f"Remembering {len(updated_ids)} post IDs.")
+          print("Telegram notification processing completed.")
+          PY
+
+      - name: Save Telegram monitor baseline
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/page-plugin-telegram-test.json
+          if git diff --cached --quiet; then
+            echo "No baseline changes to save."
+          else
+            git commit -m "Update Facebook Telegram test baseline"
+            git push
+          fi
