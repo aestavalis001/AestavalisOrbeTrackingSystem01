@@ -235,9 +235,10 @@ jobs:
           ]
           seen_set = set(seen_ids)
 
+          # New simulation ID for the improved delivery test.
           if os.environ.get("SIMULATE_NEW_POST", "").lower() == "true":
               fake_post = SimpleNamespace(
-                  id="SIMULATED-TELEGRAM-POST-001",
+                  id="SIMULATED-TELEGRAM-POST-002",
                   posted_at=int(datetime.now(timezone.utc).timestamp()),
                   text="TEST: Simulated new Orbe Station post. "
                        "This is not a real Facebook post.",
@@ -282,3 +283,4 @@ jobs:
           print(f"Remembering {len(seen_ids)} post IDs.")
           print("Telegram notification processing completed.")
           PY
+
