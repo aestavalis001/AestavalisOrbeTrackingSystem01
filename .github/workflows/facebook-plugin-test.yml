@@ -1,11 +1,11 @@
 
-name: Facebook Page Plugin Test
+name: Facebook Page Plugin Stateful Test
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   test:
@@ -32,71 +32,104 @@ jobs:
           python -m pip install "playwright>=1.47"
           python -m playwright install --with-deps chromium
 
-      - name: Configure Orbe Station
-        working-directory: facebook-plugin-test
-        run: |
-          echo "https://www.facebook.com/OrbeStation" > pages.txt
-
-      - name: Retrieve and compare public posts (read-only)
+      - name: Check Facebook and compare saved posts
         working-directory: facebook-plugin-test
         run: |
           python - <<'PY'
+          import json
+          from pathlib import Path
           from datetime import datetime, timezone
           from zoneinfo import ZoneInfo
           import facebook
 
           page = "https://www.facebook.com/OrbeStation"
-
-          # Baseline: the 18 December closure post.
-          baseline = 1797570075
+          state_file = Path("../state/page-plugin-test.json")
           singapore = ZoneInfo("Asia/Singapore")
 
           print("Checking Orbe Station anonymously...")
           print("No Facebook account, cookies, or credentials are being used.")
-          print("")
 
           posts = facebook.fetch_posts(page)
 
           if not posts:
-              raise SystemExit("No posts returned. Cannot perform comparison.")
+              raise SystemExit("No posts returned. Saved state has not been changed.")
 
           posts = sorted(posts, key=lambda p: p.posted_at, reverse=True)
 
-          print("POSTS RETRIEVED:")
-          print("================")
+          current_ids = [str(p.id) for p in posts if p.id]
 
-          for post in posts:
-              if post.posted_at:
-                  posted = datetime.fromtimestamp(
-                      post.posted_at, timezone.utc
-                  ).astimezone(singapore)
-                  timestamp = posted.strftime("%Y-%m-%d %I:%M:%S %p SGT")
-              else:
-                  timestamp = "Unknown timestamp"
+          if not current_ids:
+              raise SystemExit("No valid post IDs returned. Saved state has not been changed.")
 
-              status = (
-                  "NEWER THAN 18 DEC BASELINE"
-                  if post.posted_at > baseline
-                  else "At or before baseline"
-              )
+          state_file.parent.mkdir(parents=True, exist_ok=True)
 
-              print(f"\nPost ID: {post.id}")
-              print(f"Date: {timestamp}")
-              print(f"Status: {status}")
-              print(f"Text: {post.text[:200]!r}")
-              print(f"Images: {len(post.image_urls)}")
+          if not state_file.exists():
+              state = {"seen_ids": current_ids[-100:]}
+              state_file.write_text(json.dumps(state, indent=2) + "\n")
 
-          newer_posts = [
-              post for post in posts
-              if post.posted_at > baseline
-          ]
+              print("")
+              print("INITIAL BASELINE CREATED")
+              print(f"Saved {len(current_ids)} existing post IDs.")
+              print("No posts will be reported as new on this first run.")
 
-          print("\n")
-          print("================")
-          print(f"Posts newer than baseline: {len(newer_posts)}")
-
-          if newer_posts:
-              print("RESULT: Newer posts were detected successfully.")
           else:
-              print("RESULT: No posts newer than baseline were found.")
+              state = json.loads(state_file.read_text())
+              seen_ids = set(str(x) for x in state.get("seen_ids", []))
+
+              new_posts = [
+                  post for post in posts
+                  if str(post.id) not in seen_ids
+              ]
+
+              print("")
+              print("POST COMPARISON")
+              print("================")
+
+              if new_posts:
+                  print(f"New posts detected: {len(new_posts)}")
+
+                  for post in new_posts:
+                      if post.posted_at:
+                          posted = datetime.fromtimestamp(
+                              post.posted_at, timezone.utc
+                          ).astimezone(singapore)
+                          date_text = posted.strftime("%Y-%m-%d %I:%M:%S %p SGT")
+                      else:
+                          date_text = "Unknown date"
+
+                      print("")
+                      print(f"NEW POST: {post.id}")
+                      print(f"Date: {date_text}")
+                      print(f"Text: {post.text[:200]!r}")
+                      print(f"Images: {len(post.image_urls)}")
+              else:
+                  print("No new posts detected.")
+
+              updated_ids = list(dict.fromkeys(
+                  current_ids + list(seen_ids)
+              ))[:100]
+
+              state_file.write_text(json.dumps(
+                  {"seen_ids": updated_ids}, indent=2
+              ) + "\n")
+
+              print("")
+              print("Saved baseline updated successfully.")
+              print(f"Remembering {len(updated_ids)} post IDs.")
+
+          print("")
+          print("This is a read-only detection test.")
+          print("No Telegram or Discord messages were sent.")
           PY
+
+      - name: Save test baseline to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/page-plugin-test.json
+          if git diff --cached --quiet; then
+            echo "No baseline changes to save."
+          else
+            git commit -m "Update Facebook Page Plugin test baseline"
+            git push
+          fi
