@@ -37,7 +37,66 @@ jobs:
         run: |
           echo "https://www.facebook.com/OrbeStation" > pages.txt
 
-      - name: Retrieve public posts (read-only test)
+      - name: Retrieve and compare public posts (read-only)
         working-directory: facebook-plugin-test
         run: |
-          python monitor.py --dry-run
+          python - <<'PY'
+          from datetime import datetime, timezone
+          from zoneinfo import ZoneInfo
+          import facebook
+
+          page = "https://www.facebook.com/OrbeStation"
+
+          # Baseline: the 18 December closure post.
+          baseline = 1797570075
+          singapore = ZoneInfo("Asia/Singapore")
+
+          print("Checking Orbe Station anonymously...")
+          print("No Facebook account, cookies, or credentials are being used.")
+          print("")
+
+          posts = facebook.fetch_posts(page)
+
+          if not posts:
+              raise SystemExit("No posts returned. Cannot perform comparison.")
+
+          posts = sorted(posts, key=lambda p: p.posted_at, reverse=True)
+
+          print("POSTS RETRIEVED:")
+          print("================")
+
+          for post in posts:
+              if post.posted_at:
+                  posted = datetime.fromtimestamp(
+                      post.posted_at, timezone.utc
+                  ).astimezone(singapore)
+                  timestamp = posted.strftime("%Y-%m-%d %I:%M:%S %p SGT")
+              else:
+                  timestamp = "Unknown timestamp"
+
+              status = (
+                  "NEWER THAN 18 DEC BASELINE"
+                  if post.posted_at > baseline
+                  else "At or before baseline"
+              )
+
+              print(f"\nPost ID: {post.id}")
+              print(f"Date: {timestamp}")
+              print(f"Status: {status}")
+              print(f"Text: {post.text[:200]!r}")
+              print(f"Images: {len(post.image_urls)}")
+
+          newer_posts = [
+              post for post in posts
+              if post.posted_at > baseline
+          ]
+
+          print("\n")
+          print("================")
+          print(f"Posts newer than baseline: {len(newer_posts)}")
+
+          if newer_posts:
+              print("RESULT: Newer posts were detected successfully.")
+          else:
+              print("RESULT: No posts newer than baseline were found.")
+          PY
