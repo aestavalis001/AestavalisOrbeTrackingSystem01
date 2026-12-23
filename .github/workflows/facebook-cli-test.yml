@@ -2,8 +2,6 @@
 name: OrbeStation Telegram Monitor
 
 on:
-  schedule:
-    - cron: '*/7 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -66,10 +64,8 @@ jobs:
               if not isinstance(record, dict):
                   continue
 
-              if record.get("posts"):
-                  candidate_posts = record["posts"]
-                  if isinstance(candidate_posts, list):
-                      posts.extend(candidate_posts)
+              if isinstance(record.get("posts"), list):
+                  posts.extend(record["posts"])
 
               elif record.get("id") and (
                   record.get("message")
@@ -114,7 +110,7 @@ jobs:
               latest_text = str(latest.get("message", ""))
 
           latest_text = latest_text.strip()
-          latest_url = latest.get("url", "")
+          latest_url = str(latest.get("url", ""))
 
           print("Latest post ID:", latest_id)
           print("Latest post date:", latest_created)
@@ -128,11 +124,10 @@ jobs:
               f.write(f"LATEST_CREATED={latest_created}\n")
 
           with open("latest_url.txt", "w", encoding="utf-8") as f:
-              f.write(str(latest_url))
+              f.write(latest_url)
 
           with open("latest_text.txt", "w", encoding="utf-8") as f:
               f.write(latest_text)
-
           PY
 
           source latest.env
@@ -153,12 +148,24 @@ jobs:
           else
             LAST_ID="$(cat state/last_post_id.txt)"
 
-            # The last confirmed good monitoring state was 18 December 2026.
-            # This fallback protects against the previously observed rollback.
-            if [ -f state/last_post_created.txt ]; then
-              LAST_CREATED="$(cat state/last_post_created.txt)"
+            # Restore the last confirmed good ID if the known rollback is present.
+            if [ "$LAST_ID" = "1814257937370819" ]; then
+              echo "Known December state rollback detected."
+              echo "Restoring the last confirmed December 18 post ID."
+
+              LAST_ID="1848140073982605"
+              echo "$LAST_ID" > state/last_post_id.txt
+            fi
+
+            # Initialize the date file if it does not exist.
+            if [ ! -f state/last_post_created.txt ]; then
+              echo "No saved post date exists."
+              echo "Using the confirmed December 18 baseline."
+
+              LAST_CREATED="2026-12-18T00:00:00Z"
+              echo "$LAST_CREATED" > state/last_post_created.txt
             else
-              LAST_CREATED="2026-12-18"
+              LAST_CREATED="$(cat state/last_post_created.txt)"
             fi
 
             echo "Previously recorded post ID: $LAST_ID"
@@ -167,7 +174,28 @@ jobs:
             echo "Current latest post date: $LATEST_CREATED"
             echo ""
 
-            if [[ "$LATEST_CREATED" < "$LAST_CREATED" || "$LATEST_CREATED" == "$LAST_CREATED" ]]; then
+            # Convert both dates to Unix timestamps for safe comparison.
+            LATEST_EPOCH=$(python -c '
+          import sys
+          from datetime import datetime, timezone
+          value = sys.argv[1].replace("Z", "+00:00")
+          dt = datetime.fromisoformat(value)
+          if dt.tzinfo is None:
+              dt = dt.replace(tzinfo=timezone.utc)
+          print(int(dt.timestamp()))
+          ' "$LATEST_CREATED")
+
+            LAST_EPOCH=$(python -c '
+          import sys
+          from datetime import datetime, timezone
+          value = sys.argv[1].replace("Z", "+00:00")
+          dt = datetime.fromisoformat(value)
+          if dt.tzinfo is None:
+              dt = dt.replace(tzinfo=timezone.utc)
+          print(int(dt.timestamp()))
+          ' "$LAST_CREATED")
+
+            if [ "$LATEST_EPOCH" -le "$LAST_EPOCH" ]; then
               echo "WARNING: Retrieved post is not newer than saved state."
               echo "Ignoring this result."
               echo "No Telegram alert will be sent."
@@ -207,6 +235,7 @@ jobs:
             fi
           fi
 
+          # Both state files are now guaranteed to exist.
           git add state/last_post_id.txt state/last_post_created.txt
 
           if ! git diff --cached --quiet -- state/last_post_id.txt state/last_post_created.txt; then
