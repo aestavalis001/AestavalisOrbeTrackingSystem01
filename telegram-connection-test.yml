@@ -1,0 +1,85 @@
+
+name: Telegram Connection Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      send_test_message:
+        description: "Send one test message to Telegram"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test Telegram connection
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SEND_TEST_MESSAGE: ${{ inputs.send_test_message }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import urllib.request
+          from datetime import datetime, timezone
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN")
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+          send_test = os.environ.get("SEND_TEST_MESSAGE", "").lower() == "true"
+
+          if not token or not chat_id:
+              raise SystemExit(
+                  "ERROR: Telegram secrets are missing. "
+                  "Please check your GitHub repository secrets."
+              )
+
+          def telegram_request(method, payload=None):
+              url = f"https://api.telegram.org/bot{token}/{method}"
+              data = None if payload is None else json.dumps(payload).encode()
+
+              request = urllib.request.Request(
+                  url,
+                  data=data,
+                  headers={"Content-Type": "application/json"}
+              )
+
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  result = json.loads(response.read())
+
+              if not result.get("ok"):
+                  raise RuntimeError(result.get("description", "Telegram API error"))
+
+              return result["result"]
+
+          print("Checking Telegram bot connection...")
+
+          bot = telegram_request("getMe")
+
+          print("Telegram connection successful.")
+          print(f"Bot username: @{bot.get('username', 'unknown')}")
+
+          if not send_test:
+              print("Test message disabled. No Telegram message was sent.")
+              raise SystemExit(0)
+
+          message = (
+              "Orbe Station Facebook Monitor\n\n"
+              "Telegram connection test successful!\n\n"
+              "This is a test message from the new monitoring workflow. "
+              "No Facebook post notifications have been enabled yet.\n\n"
+              + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+          )
+
+          telegram_request("sendMessage", {
+              "chat_id": chat_id,
+              "text": message
+          })
+
+          print("SUCCESS: Test message delivered to Telegram.")
+          PY
