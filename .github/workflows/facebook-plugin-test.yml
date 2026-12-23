@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       simulate_new_post:
-        description: "Simulate a new Facebook post"
+        description: "Simulate two new Facebook posts"
         required: true
         type: boolean
         default: false
@@ -76,17 +76,27 @@ jobs:
           seen_set = set(seen_ids)
 
           if os.environ.get("SIMULATE_NEW_POST", "").lower() == "true":
-              fake_id = "SIMULATED-ORBE-POST-001"
+              now = int(datetime.now(timezone.utc).timestamp())
 
-              posts.append(SimpleNamespace(
-                  id=fake_id,
-                  posted_at=int(datetime.now(timezone.utc).timestamp()),
-                  text="This is a simulated new Orbe Station post.",
-                  image_urls=[]
-              ))
+              simulated_posts = [
+                  SimpleNamespace(
+                      id="SIMULATED-ORBE-POST-002",
+                      posted_at=now,
+                      text="This is simulated new Orbe Station post number two.",
+                      image_urls=[]
+                  ),
+                  SimpleNamespace(
+                      id="SIMULATED-ORBE-POST-003",
+                      posted_at=now + 1,
+                      text="This is simulated new Orbe Station post number three.",
+                      image_urls=[]
+                  )
+              ]
+
+              posts.extend(simulated_posts)
 
               print("")
-              print("SIMULATION ENABLED: Added a fake post for testing.")
+              print("SIMULATION ENABLED: Added two fake posts.")
 
           current_ids = [str(p.id) for p in posts if p.id]
 
